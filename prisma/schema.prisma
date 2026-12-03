@@ -1,0 +1,546 @@
+// Ticketly relational schema (PostgreSQL). Money is stored as whole BDT (integers).
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  USER
+  ADMIN
+}
+
+enum ListingType {
+  BUS
+  TRAIN
+  MOVIE
+  CONCERT
+  EVENT
+}
+
+enum ListingStatus {
+  DRAFT
+  PUBLISHED
+  ARCHIVED
+}
+
+enum TransportMode {
+  BUS
+  TRAIN
+}
+
+enum VenueType {
+  CINEMA
+  CONCERT_HALL
+  EVENT_SPACE
+}
+
+enum StopKind {
+  BOARDING
+  DROPPING
+}
+
+enum ScheduleStatus {
+  ACTIVE
+  CANCELLED
+}
+
+enum SeatState {
+  AVAILABLE
+  HELD
+  BOOKED
+  UNAVAILABLE
+}
+
+enum BookingStatus {
+  PENDING
+  CONFIRMED
+  CANCELLED
+  EXPIRED
+  REFUNDED
+}
+
+enum PaymentStatus {
+  PENDING
+  SUCCESS
+  FAILED
+  REFUNDED
+}
+
+enum PaymentMethod {
+  DEMO_CARD
+  DEMO_MOBILE
+  PAY_LATER
+}
+
+enum TicketStatus {
+  VALID
+  USED
+  CANCELLED
+}
+
+enum RefundStatus {
+  PENDING
+  PROCESSED
+  REJECTED
+}
+
+enum DiscountType {
+  PERCENTAGE
+  FIXED
+}
+
+model User {
+  id             Int      @id @default(autoincrement())
+  name           String
+  email          String   @unique
+  phone          String?
+  city           String?
+  passwordHash   String
+  role           Role     @default(USER)
+  isActive       Boolean  @default(true)
+  tokenVersion   Int      @default(0) // bumped to revoke every issued session
+  emailUpdates   Boolean  @default(true)
+  eventReminders Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  bookings        Booking[]
+  resetTokens     PasswordResetToken[]
+  notifications   Notification[]
+  reviews         Review[]
+  redemptions     CouponRedemption[]
+  verifiedTickets Ticket[]             @relation("verifier")
+
+  @@index([role])
+  @@index([createdAt])
+}
+
+model PasswordResetToken {
+  id        Int       @id @default(autoincrement())
+  userId    Int
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model Category {
+  id          Int         @id @default(autoincrement())
+  type        ListingType @unique
+  slug        String      @unique
+  name        String
+  description String
+  imageUrl    String?
+  listings    Listing[]
+}
+
+// ---------- Transport ----------
+
+model Station {
+  id         Int           @id @default(autoincrement())
+  name       String
+  city       String
+  mode       TransportMode
+  routesFrom Route[]       @relation("origin")
+  routesTo   Route[]       @relation("destination")
+
+  @@unique([name, mode])
+  @@index([city])
+}
+
+model Operator {
+  id       Int           @id @default(autoincrement())
+  name     String        @unique
+  mode     TransportMode
+  phone    String?
+  vehicles Vehicle[]
+}
+
+model Route {
+  id            Int           @id @default(autoincrement())
+  mode          TransportMode
+  originId      Int
+  destinationId Int
+  distanceKm    Int
+  durationMin   Int
+  origin        Station       @relation("origin", fields: [originId], references: [id])
+  destination   Station       @relation("destination", fields: [destinationId], references: [id])
+  stops         RouteStop[]
+  listings      Listing[]
+
+  @@unique([mode, originId, destinationId])
+  @@index([destinationId])
+}
+
+model RouteStop {
+  id        Int       @id @default(autoincrement())
+  routeId   Int
+  kind      StopKind
+  name      String
+  offsetMin Int // minutes after departure
+  route     Route     @relation(fields: [routeId], references: [id], onDelete: Cascade)
+  boardings Booking[] @relation("boarding")
+  droppings Booking[] @relation("dropping")
+
+  @@unique([routeId, kind, name])
+}
+
+model Vehicle {
+  id             Int        @id @default(autoincrement())
+  operatorId     Int
+  name           String
+  registrationNo String     @unique
+  amenities      String[]
+  operator       Operator   @relation(fields: [operatorId], references: [id])
+  sections       Section[]
+  schedules      Schedule[]
+
+  @@index([operatorId])
+}
+
+// ---------- Venues ----------
+
+model Venue {
+  id       Int       @id @default(autoincrement())
+  name     String    @unique
+  type     VenueType
+  city     String
+  address  String
+  imageUrl String?
+  screens  Screen[]
+  listings Listing[]
+
+  @@index([city])
+}
+
+model Screen {
+  id        Int        @id @default(autoincrement())
+  venueId   Int
+  name      String
+  venue     Venue      @relation(fields: [venueId], references: [id])
+  sections  Section[]
+  schedules Schedule[]
+
+  @@unique([venueId, name])
+}
+
+// A block of physical seats: a train coach, a bus deck or a block of a cinema screen.
+model Section {
+  id        Int      @id @default(autoincrement())
+  vehicleId Int?
+  screenId  Int?
+  name      String
+  position  Int      @default(0)
+  seatClass String
+  rows      Int
+  cols      Int
+  aisles    Int[] // an aisle is drawn after each of these columns
+  vehicle   Vehicle? @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+  screen    Screen?  @relation(fields: [screenId], references: [id], onDelete: Cascade)
+  seats     Seat[]
+
+  @@unique([vehicleId, name])
+  @@unique([screenId, name])
+}
+
+model Seat {
+  id            Int            @id @default(autoincrement())
+  sectionId     Int
+  row           Int
+  col           Int
+  label         String
+  section       Section        @relation(fields: [sectionId], references: [id], onDelete: Cascade)
+  scheduleSeats ScheduleSeat[]
+
+  @@unique([sectionId, row, col])
+  @@unique([sectionId, label])
+}
+
+// ---------- Catalogue ----------
+
+model Listing {
+  id          Int           @id @default(autoincrement())
+  categoryId  Int
+  type        ListingType
+  slug        String        @unique
+  title       String
+  tagline     String?
+  description String
+  imageUrl    String?
+  status      ListingStatus @default(DRAFT)
+  featured    Boolean       @default(false)
+  trending    Boolean       @default(false)
+  genre       String?
+  language    String?
+  ageRating   String?
+  organizer   String?
+  durationMin Int?
+  city        String?
+  venueId     Int?
+  routeId     Int?
+  fromPrice   Int           @default(0) // lowest tier price, refreshed whenever schedules change
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  category  Category   @relation(fields: [categoryId], references: [id])
+  venue     Venue?     @relation(fields: [venueId], references: [id], onDelete: Restrict)
+  route     Route?     @relation(fields: [routeId], references: [id], onDelete: Restrict)
+  schedules Schedule[]
+  reviews   Review[]
+
+  @@index([status, type])
+  @@index([status, featured])
+  @@index([categoryId])
+  @@index([venueId])
+  @@index([routeId])
+  @@index([city])
+}
+
+model Schedule {
+  id             Int            @id @default(autoincrement())
+  listingId      Int
+  startsAt       DateTime
+  endsAt         DateTime
+  vehicleId      Int?
+  screenId       Int?
+  status         ScheduleStatus @default(ACTIVE)
+  reminderSentAt DateTime?
+  listing        Listing        @relation(fields: [listingId], references: [id])
+  vehicle        Vehicle?       @relation(fields: [vehicleId], references: [id], onDelete: Restrict)
+  screen         Screen?        @relation(fields: [screenId], references: [id], onDelete: Restrict)
+  tiers          PriceTier[]
+  seats          ScheduleSeat[]
+  bookings       Booking[]
+
+  @@unique([vehicleId, startsAt])
+  @@unique([screenId, startsAt])
+  @@index([listingId, startsAt])
+  @@index([startsAt])
+}
+
+// Seated schedules: one tier per seat class (capacity is null, the seats are the capacity).
+// General admission: capacity is enforced by `taken` plus a CHECK constraint.
+model PriceTier {
+  id          Int            @id @default(autoincrement())
+  scheduleId  Int
+  name        String
+  description String?
+  price       Int
+  capacity    Int?
+  taken       Int            @default(0)
+  position    Int            @default(0)
+  schedule    Schedule       @relation(fields: [scheduleId], references: [id], onDelete: Cascade)
+  seats       ScheduleSeat[]
+  items       BookingItem[]
+
+  @@unique([scheduleId, name])
+}
+
+model ScheduleSeat {
+  id         Int           @id @default(autoincrement())
+  scheduleId Int
+  seatId     Int
+  tierId     Int
+  state      SeatState     @default(AVAILABLE)
+  bookingId  Int?
+  schedule   Schedule      @relation(fields: [scheduleId], references: [id], onDelete: Cascade)
+  seat       Seat          @relation(fields: [seatId], references: [id])
+  tier       PriceTier     @relation(fields: [tierId], references: [id], onDelete: Cascade)
+  booking    Booking?      @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+  items      BookingItem[]
+
+  @@unique([scheduleId, seatId])
+  @@index([bookingId])
+  @@index([tierId])
+}
+
+// ---------- Booking ----------
+
+model Booking {
+  id             Int           @id @default(autoincrement())
+  reference      String        @unique
+  userId         Int
+  scheduleId     Int
+  status         BookingStatus @default(PENDING)
+  subtotal       Int
+  discount       Int           @default(0)
+  fee            Int           @default(0)
+  total          Int
+  couponId       Int?
+  contactName    String?
+  contactEmail   String?
+  contactPhone   String?
+  boardingStopId Int?
+  droppingStopId Int?
+  expiresAt      DateTime?
+  confirmedAt    DateTime?
+  cancelledAt    DateTime?
+  cancelReason   String?
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  user         User              @relation(fields: [userId], references: [id])
+  schedule     Schedule          @relation(fields: [scheduleId], references: [id])
+  coupon       Coupon?           @relation(fields: [couponId], references: [id], onDelete: Restrict)
+  boardingStop RouteStop?        @relation("boarding", fields: [boardingStopId], references: [id], onDelete: Restrict)
+  droppingStop RouteStop?        @relation("dropping", fields: [droppingStopId], references: [id], onDelete: Restrict)
+  items        BookingItem[]
+  payments     Payment[]
+  refund       Refund?
+  redemption   CouponRedemption?
+  seats        ScheduleSeat[]
+
+  @@index([userId, createdAt])
+  @@index([scheduleId])
+  @@index([status, expiresAt])
+  @@index([createdAt])
+  @@index([couponId])
+}
+
+model BookingItem {
+  id              Int           @id @default(autoincrement())
+  bookingId       Int
+  tierId          Int
+  scheduleSeatId  Int?
+  active          Boolean       @default(true) // a partial unique index allows one active item per seat
+  seatLabel       String?
+  sectionName     String?
+  tierName        String
+  unitPrice       Int // historical price, never recalculated
+  passengerName   String?
+  passengerAge    Int?
+  passengerGender String?
+  booking         Booking       @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  tier            PriceTier     @relation(fields: [tierId], references: [id])
+  scheduleSeat    ScheduleSeat? @relation(fields: [scheduleSeatId], references: [id], onDelete: Restrict)
+  ticket          Ticket?
+
+  @@index([bookingId])
+  @@index([tierId])
+}
+
+model Payment {
+  id             Int           @id @default(autoincrement())
+  bookingId      Int
+  txnRef         String        @unique
+  idempotencyKey String        @unique
+  method         PaymentMethod
+  instrument     String // demo instrument id; no card data is ever collected
+  status         PaymentStatus @default(PENDING)
+  amount         Int
+  failureReason  String?
+  createdAt      DateTime      @default(now())
+  completedAt    DateTime?
+  booking        Booking       @relation(fields: [bookingId], references: [id])
+  refund         Refund?
+
+  @@index([bookingId])
+  @@index([status, completedAt])
+}
+
+model Refund {
+  id          Int          @id @default(autoincrement())
+  bookingId   Int          @unique
+  paymentId   Int          @unique
+  amount      Int
+  percent     Int
+  status      RefundStatus @default(PENDING)
+  note        String?
+  createdAt   DateTime     @default(now())
+  processedAt DateTime?
+  booking     Booking      @relation(fields: [bookingId], references: [id])
+  payment     Payment      @relation(fields: [paymentId], references: [id])
+
+  @@index([status])
+}
+
+model Ticket {
+  id            Int          @id @default(autoincrement())
+  bookingItemId Int          @unique
+  code          String       @unique
+  status        TicketStatus @default(VALID)
+  usedAt        DateTime?
+  verifiedById  Int?
+  createdAt     DateTime     @default(now())
+  item          BookingItem  @relation(fields: [bookingItemId], references: [id])
+  verifiedBy    User?        @relation("verifier", fields: [verifiedById], references: [id], onDelete: Restrict)
+
+  @@index([status])
+}
+
+model Coupon {
+  id           Int                @id @default(autoincrement())
+  code         String             @unique
+  description  String?
+  type         DiscountType
+  value        Int
+  maxDiscount  Int?
+  minPurchase  Int                @default(0)
+  usageLimit   Int?
+  usedCount    Int                @default(0)
+  perUserLimit Int                @default(1)
+  expiresAt    DateTime?
+  isActive     Boolean            @default(true)
+  createdAt    DateTime           @default(now())
+  bookings     Booking[]
+  redemptions  CouponRedemption[]
+}
+
+model CouponRedemption {
+  id        Int      @id @default(autoincrement())
+  couponId  Int
+  userId    Int
+  bookingId Int      @unique
+  createdAt DateTime @default(now())
+  coupon    Coupon   @relation(fields: [couponId], references: [id])
+  user      User     @relation(fields: [userId], references: [id])
+  booking   Booking  @relation(fields: [bookingId], references: [id])
+
+  @@index([couponId, userId])
+}
+
+model Notification {
+  id        Int       @id @default(autoincrement())
+  userId    Int
+  type      String
+  title     String
+  body      String
+  link      String?
+  readAt    DateTime?
+  createdAt DateTime  @default(now())
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, readAt])
+  @@index([userId, createdAt])
+}
+
+model Review {
+  id        Int      @id @default(autoincrement())
+  userId    Int
+  listingId Int
+  rating    Int
+  comment   String
+  featured  Boolean  @default(false)
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  listing   Listing  @relation(fields: [listingId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, listingId])
+  @@index([listingId])
+}
+
+model ContactMessage {
+  id        Int       @id @default(autoincrement())
+  name      String
+  email     String
+  subject   String
+  message   String
+  readAt    DateTime?
+  createdAt DateTime  @default(now())
+}

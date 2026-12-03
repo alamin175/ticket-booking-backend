@@ -1,0 +1,6 @@
+node_modules/
+.env
+.pgdata/
+*.log
+uploads/*
+!uploads/seed/

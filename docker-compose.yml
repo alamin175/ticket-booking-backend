@@ -1,0 +1,22 @@
+# Optional: only needed if you do not have PostgreSQL installed.
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: ticketly
+      POSTGRES_PASSWORD: ticketly
+      POSTGRES_DB: ticketly
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - ticketly-data:/var/lib/postgresql/data
+      - ./scripts/init-test-db.sql:/docker-entrypoint-initdb.d/init-test-db.sql:ro
+  # Optional local mailbox: docker compose --profile mail up -d  ->  http://localhost:8025
+  mailpit:
+    image: axllent/mailpit
+    profiles: [mail]
+    ports:
+      - "127.0.0.1:1025:1025"
+      - "127.0.0.1:8025:8025"
+volumes:
+  ticketly-data:
