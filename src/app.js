@@ -19,7 +19,7 @@ export const uploadsDir = path.resolve(import.meta.dirname, '../uploads')
 
 export function createApp() {
   const app = express()
-  app.set('trust proxy', 'loopback') // the Next.js dev server proxies /api from the same machine
+  app.set('trust proxy', process.env.VERCEL ? 1 : 'loopback') // on Vercel trust its edge proxy; locally the Next.js dev server proxies /api
   app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }))
   app.use(cors({ origin: config.clientUrl, credentials: true }))
   app.use('/uploads', express.static(uploadsDir, { maxAge: '7d', index: false, dotfiles: 'deny' }))
